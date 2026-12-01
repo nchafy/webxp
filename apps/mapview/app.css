@@ -1,0 +1,71 @@
+/* Map viewer.
+ *
+ * Only what the generated view adds beyond `shared/map/map.css`: a legend, and the sheet a
+ * document that will not load renders instead of a map. Every colour is a Luna token from
+ * `src/theme.css` — a map colour must not appear in the window chrome, and these are chrome.
+ *
+ * Scoped to `.app-mapview`, which `src/apps.mjs` puts on the window body.
+ */
+
+/* The legend. The swatch is a line rather than a box because the marks it stands for are
+   lines, and because a class can encode itself in width as well as colour: `mapdoc.mjs` sets
+   `border-top-width` per row, so a reader who cannot separate the hues still has a channel.
+   Width is set inline for that reason and must not be given a value here. */
+.app-mapview .mapdoc-legend {
+  margin: .4rem 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: .25rem;
+}
+
+.app-mapview .mapdoc-legend li {
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.app-mapview .mapdoc-swatch {
+  display: block;
+  flex: 0 0 auto;
+  width: 18px;
+  height: 0;
+  border-top-style: solid;
+}
+
+.app-mapview .mapdoc-legend-title {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+/* A document that would not load. This is the whole window, not a corner of it: the reader
+   asked for a map and there is none, so the reasons are the content. */
+.app-mapview .mapdoc-problem {
+  margin: .5rem;
+  max-width: 54ch;
+}
+
+.app-mapview .mapdoc-problem-title {
+  margin: 0 0 .4rem;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.app-mapview .mapdoc-problems {
+  margin: 0;
+  padding-left: 1.1rem;
+  display: grid;
+  gap: .3rem;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* Each problem names a path or a key, which is the part a reader retypes. */
+.app-mapview .mapdoc-problems li {
+  overflow-wrap: anywhere;
+}

@@ -83,6 +83,11 @@ export const FILE_PROGRAMS = Object.freeze(Object.fromEntries(
     '.js': ['notepad'],
     '.json': ['notepad'],
     '.log': ['notepad'],
+    // A map document, read by `mapview`. JSON inside, but named `.map` and not `.map.json`:
+    // `extensionOf` takes only the last extension by design, so a `.map.json` resolves as
+    // `.json` and opens in Notepad. Notepad second because a document is readable text and a
+    // reader may reasonably want to see what the viewer is reading.
+    '.map': ['mapview', 'notepad'],
     '.md': ['notepad'],
     '.mjs': ['notepad'],
     '.py': ['notepad'],

@@ -41,6 +41,7 @@ export const APPS = [
   'display',
   'explorer',
   'map-challenge',
+  'mapview',
   'notepad',
   'readme',
   'terminal',

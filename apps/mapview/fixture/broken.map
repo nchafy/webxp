@@ -1,0 +1,31 @@
+{
+  "format": "web-os.map/1",
+  "id": "broken",
+  "name": "Deliberately broken",
+  "sources": {
+    "districts": {
+      "type": "geojson",
+      "data": "../data/nyccouncil/v1/districts.geo.json",
+      "featureId": "district_id"
+    }
+  },
+  "layers": [
+    {
+      "id": "fill",
+      "type": "fill",
+      "source": "a-source-that-does-not-exist",
+      "paint": { "fill-color": "#000000" }
+    }
+  ],
+  "legends": [
+    { "title": "No rows and no class" }
+  ],
+  "select": [
+    {
+      "layer": "fill",
+      "title": "x",
+      "groups": [{ "heading": "No columns", "rows": [["a", "b"]] }]
+    }
+  ],
+  "nonsense": true
+}

@@ -11587,6 +11587,297 @@ def check_folder_handed_back(page) -> list[str]:
     return bad
 
 
+def check_mapview(page, invert: bool = False) -> list[str]:
+    """A map document renders, with no JavaScript of its own.
+
+    This is the check the whole document format exists for. `mapview` has no map: it reads
+    `apps/mapview/documents/nyc-council-districts.map` and builds sources, layers, paint, a
+    legend and a detail panel from what that file declares. If this passes, a map is a
+    document and not a program.
+
+    Four things it asserts that nothing else would catch.
+
+    The canvas has a box. Same regression as `basemap app`: a map created before its container
+    is laid out sizes itself to 0x0, reports its style loaded and draws nothing. The generator
+    splits across `mount` and `ready` for exactly this reason, and a split done wrong looks
+    like a working map to every assertion short of measuring.
+
+    The join happened. District geometry carries only `district_id` and `boundary`, so a panel
+    that can say a member's name proves the declared join ran. Asserted on the rendered panel
+    rather than on the data, because a join that works in memory and never reaches the DOM is
+    the failure worth catching.
+
+    A state toggle re-derives without rebuilding. The filter must change and the camera must
+    not: rebuilding the style would discard the camera and re-run every fetch, and `redraw()`
+    would re-add existing source ids and throw.
+
+    A broken document says why. Launched a second time against `fixture/broken.map`, the
+    window must list that document's four faults rather than showing an empty frame. An empty
+    window is not a diagnosis, and a generator that renders nothing on a bad document is
+    indistinguishable from one that is broken.
+
+    It reaches the real tile services, like `basemap app`, for the same reason: no fixture can
+    tell us a source stopped answering.
+    """
+    bad = []
+    launch(page, "mapview")
+
+    deadline = time.monotonic() + 45
+    state = None
+    while time.monotonic() < deadline:
+        state = page.evaluate(
+            "(() => { const w = window.webxp.windows.find((w) => w.programId === 'mapview');"
+            " if (!w) return { stage: 'no window' };"
+            " if (w.bodyEl.classList.contains('is-loading')) return { stage: 'loading' };"
+            " if (w.bodyEl.querySelector('.mapdoc-problem')) return { stage: 'problem',"
+            "   problems: [...w.bodyEl.querySelectorAll('.mapdoc-problems li')]"
+            "     .map((li) => li.textContent) };"
+            " if (!w.mapview) return { stage: 'no view',"
+            "   status: (w.bodyEl.querySelector('.map-status') || {}).textContent || '' };"
+            " const v = w.mapview;"
+            " const canvas = w.bodyEl.querySelector('.maplibregl-canvas');"
+            " const areaEl = w.bodyEl.querySelector('.map-area');"
+            " const cr = canvas ? canvas.getBoundingClientRect() : null;"
+            " const ar = areaEl ? areaEl.getBoundingClientRect() : null;"
+            " return { stage: v.map.loaded() ? 'ready' : 'style',"
+            "   canvas: cr ? { w: Math.round(cr.width), h: Math.round(cr.height) } : null,"
+            "   canvasRect: cr ? { x: cr.left, y: cr.top, w: cr.width, h: cr.height } : null,"
+            "   area: ar ? { w: Math.round(ar.width), h: Math.round(ar.height) } : null,"
+            "   docId: v.doc.id,"
+            "   features: v.featureCount('districts'),"
+            "   layers: v.layerIds(),"
+            "   legendRows: v.legendRowCount(),"
+            "   notes: v.notes,"
+            "   status: (w.bodyEl.querySelector('.map-status') || {}).textContent || '' }; })()"
+        )
+        if state and state.get("stage") in ("ready", "problem"):
+            break
+        time.sleep(0.5)
+
+    if not state or state.get("stage") != "ready":
+        stage = (state or {}).get("stage", "unknown")
+        if stage == "problem":
+            listed = "; ".join((state or {}).get("problems", []))
+            return [f"mapview: the shipped document did not load — {listed}"]
+        said = (state or {}).get("status", "")
+        return [
+            f"mapview: never became ready (stopped at {stage!r}"
+            + (f", status line says {said!r}" if said else "")
+            + "). If this machine has no network, that is the cause, not the viewer."
+        ]
+
+    # The 0x0 regression. A map built before its container was laid out is invisible to every
+    # other assertion in this function.
+    canvas = state.get("canvas") or {"w": 0, "h": 0}
+    area = state.get("area") or {"w": 0, "h": 0}
+    if invert:
+        # --prove-failure. The canvas does have a box; asserting that it does not must fail.
+        if canvas["w"] > 1 and canvas["h"] > 1:
+            bad.append(
+                f"mapview[--prove-failure]: the canvas is {canvas['w']}x{canvas['h']}, "
+                "which is the working case"
+            )
+    elif canvas["w"] < 2 or canvas["h"] < 2:
+        bad.append(f"mapview: the canvas is {canvas['w']}x{canvas['h']} — the map has no box")
+    elif abs(canvas["w"] - area["w"]) > 2 or abs(canvas["h"] - area["h"]) > 2:
+        bad.append(
+            f"mapview: the canvas is {canvas['w']}x{canvas['h']} but its area is "
+            f"{area['w']}x{area['h']} — the map is not filling the space it was given"
+        )
+
+    if state.get("docId") != "nyc-council-districts":
+        bad.append(f"mapview: opened {state.get('docId')!r}, not the default document")
+
+    # 51 council districts. A different number means the data changed or the require clause
+    # let the wrong boundary set through.
+    if state.get("features") != 51:
+        bad.append(f"mapview: 51 districts expected, the view has {state.get('features')}")
+
+    for layer in ("district-fill", "district-line", "district-picked"):
+        if layer not in (state.get("layers") or []):
+            bad.append(f"mapview: the document declares {layer!r} and the style has no such layer")
+
+    if state.get("legendRows") != 2:
+        bad.append(f"mapview: the legend should carry 2 rows, it has {state.get('legendRows')}")
+
+    if state.get("notes"):
+        bad.append(f"mapview: the view reported {state['notes']} — every district should join")
+
+    # Pixels. Every assertion above is satisfied by a map that reports loaded and painted
+    # nothing, which is what a wrong `beforeId` or a filter that excludes everything produces.
+    # The floor is `basemap app`'s, measured on the same canvas and the same basemaps.
+    if state.get("canvasRect"):
+        size = shoot_clip(page, state["canvasRect"], SHOT_DIR / "mapview-canvas.png")
+        if size < MAP_PAINT_FLOOR:
+            bad.append(
+                f"mapview: a screenshot of the canvas compresses to {size} bytes, under "
+                f"{MAP_PAINT_FLOOR} — the document reports drawn and painted nothing"
+            )
+
+    # The overlay must survive a basemap switch. `setStyle` discards every source and layer
+    # added to the old style, so a generated `draw` that is not re-run leaves a map that looks
+    # fine and has silently lost its data. This is the regression the whole `draw`-per-basemap
+    # contract exists for, and a generated overlay is no more exempt from it than a written
+    # one — if anything less, since nobody hand-wrote the re-adding.
+    switched = page.evaluate(
+        "(() => { const w = window.webxp.windows.find((w) => w.programId === 'mapview');"
+        " const v = w.mapview;"
+        " const from = v.base.basemap;"
+        " v.base.setBasemap(from === 'simple' ? 'geography' : 'simple');"
+        " return { from, to: v.base.basemap }; })()"
+    )
+    deadline = time.monotonic() + 45
+    after = None
+    while time.monotonic() < deadline:
+        after = page.evaluate(
+            "(() => { const w = window.webxp.windows.find((w) => w.programId === 'mapview');"
+            " const v = w.mapview;"
+            " if (!v.map.loaded()) return { stage: 'loading' };"
+            " return { stage: 'ready', basemap: v.base.basemap, layers: v.layerIds(),"
+            "   status: (w.bodyEl.querySelector('.map-status') || {}).textContent || '' }; })()"
+        )
+        if after and after.get("stage") == "ready":
+            break
+        time.sleep(0.5)
+
+    if not after or after.get("stage") != "ready":
+        bad.append(
+            f"mapview: the map never settled after switching to {switched.get('to')!r}"
+        )
+    else:
+        lost = {"district-fill", "district-line", "district-picked"} - set(after.get("layers") or [])
+        if lost:
+            bad.append(
+                f"mapview: {sorted(lost)} are gone after switching basemap to "
+                f"{after.get('basemap')!r}. The generated overlay did not survive `setStyle`."
+            )
+        if "failed to draw" in (after.get("status") or ""):
+            bad.append(f"mapview: after the basemap switch the status says {after['status']!r}")
+
+    # The join, asserted on the rendered panel. District 1's geometry carries no name; a panel
+    # that shows one can only have got it from the declared join.
+    picked = page.evaluate(
+        "(() => { const w = window.webxp.windows.find((w) => w.programId === 'mapview');"
+        " const v = w.mapview; const map = v.map;"
+        " const feature = map.queryRenderedFeatures({ layers: ['district-fill'] })[0];"
+        " if (!feature) return { ok: false, why: 'no rendered district to click' };"
+        " map.fire('click', { lngLat: { lng: 0, lat: 0 }, point: { x: 0, y: 0 },"
+        "   features: [feature], originalEvent: {} });"
+        " return { ok: true, id: feature.properties.district_id };"
+        " })()"
+    )
+    if not picked.get("ok"):
+        bad.append(f"mapview: could not exercise selection — {picked.get('why')}")
+    else:
+        time.sleep(0.3)
+        panel = page.evaluate(
+            "(() => { const w = window.webxp.windows.find((w) => w.programId === 'mapview');"
+            " const d = w.bodyEl.querySelector('.detail');"
+            " if (!d || d.hidden) return { open: false };"
+            " const cells = [...d.querySelectorAll('.detail-body td')].map((c) => c.textContent);"
+            " return { open: true, title: (d.querySelector('.detail-head h2') || {}).textContent,"
+            "   cells, links: d.querySelectorAll('.detail-body a').length,"
+            "   foot: (d.querySelector('.detail-foot') || {}).textContent || '' }; })()"
+        )
+        if not panel.get("open"):
+            bad.append("mapview: clicking a district opened no detail panel")
+        else:
+            cells = panel.get("cells") or []
+            if not any(c and c != "—" and not c.isdigit() and c not in ("Filled", "Vacant")
+                       for c in cells):
+                bad.append(
+                    f"mapview: the panel carries no joined value — cells were {cells}. "
+                    "The geometry has only district_id and boundary, so this is the join."
+                )
+            # The defect a missing `columns` produces: every row becomes an anchor whose text
+            # is the label and whose href is the value.
+            if panel.get("links"):
+                bad.append(
+                    f"mapview: the panel rendered {panel['links']} link(s). A group without "
+                    "`columns` renders each row as a link to its own value."
+                )
+            if "water_included" not in (panel.get("foot") or ""):
+                bad.append(
+                    f"mapview: the panel foot reads {panel.get('foot')!r} — it should name the "
+                    "boundary set, which is what proves the document is drawing the render set"
+                )
+
+    # The state toggle. The filter must change; the camera must not.
+    toggled = page.evaluate(
+        "(() => { const w = window.webxp.windows.find((w) => w.programId === 'mapview');"
+        " const v = w.mapview; const map = v.map;"
+        " const before = JSON.stringify(map.getFilter('district-fill'));"
+        " const centre = map.getCenter(); const zoom = map.getZoom();"
+        " const button = [...w.bodyEl.querySelectorAll('.mapdoc-controls button')]"
+        "   .find((b) => b.textContent.includes('Vacant'));"
+        " if (!button) return { ok: false, why: 'no control for the declared state key' };"
+        " button.click();"
+        " const after = JSON.stringify(map.getFilter('district-fill'));"
+        " return { ok: true, before, after, pressed: button.getAttribute('aria-pressed'),"
+        "   moved: Math.abs(map.getCenter().lng - centre.lng) > 1e-6"
+        "     || Math.abs(map.getZoom() - zoom) > 1e-6,"
+        "   styleLayers: map.getStyle().layers.length }; })()"
+    )
+    if not toggled.get("ok"):
+        bad.append(f"mapview: could not exercise state — {toggled.get('why')}")
+    else:
+        if toggled["before"] == toggled["after"]:
+            bad.append(
+                "mapview: toggling the declared state key left the filter unchanged "
+                f"({toggled['before']}) — $state did not reach the layer"
+            )
+        if toggled.get("pressed") != "true":
+            bad.append("mapview: the control did not report aria-pressed after being clicked")
+        if toggled.get("moved"):
+            bad.append(
+                "mapview: a state change moved the camera. Re-derivation sets properties on "
+                "existing layers; moving means the style was rebuilt."
+            )
+
+    # A broken document must say why. Opened second, in its own window, because the viewer is
+    # deliberately not a singleton — one handler serves every document.
+    page.evaluate(
+        "window.webxp.launch('mapview', { path: new URL("
+        "'apps/mapview/fixture/broken.map', location.href).href })"
+    )
+    deadline = time.monotonic() + 20
+    problems = None
+    while time.monotonic() < deadline:
+        problems = page.evaluate(
+            "(() => { const ws = window.webxp.windows.filter((w) => w.programId === 'mapview');"
+            " if (ws.length < 2) return { stage: 'one window' };"
+            " const w = ws[ws.length - 1];"
+            " if (w.bodyEl.classList.contains('is-loading')) return { stage: 'loading' };"
+            " const sheet = w.bodyEl.querySelector('.mapdoc-problem');"
+            " if (!sheet) return { stage: 'no sheet',"
+            "   text: w.bodyEl.textContent.slice(0, 120) };"
+            " return { stage: 'listed', problems: [..."
+            "   w.bodyEl.querySelectorAll('.mapdoc-problems li')].map((li) => li.textContent) };"
+            " })()"
+        )
+        if problems and problems.get("stage") in ("listed", "no sheet"):
+            break
+        time.sleep(0.4)
+
+    if not problems or problems.get("stage") != "listed":
+        stage = (problems or {}).get("stage", "unknown")
+        bad.append(
+            f"mapview: a broken document did not list its faults (stopped at {stage!r}). "
+            "An empty window is not a diagnosis."
+        )
+    else:
+        listed = problems.get("problems") or []
+        wanted = ("unknown key", "is not declared", "columns is required", "needs rows")
+        for phrase in wanted:
+            if not any(phrase in line for line in listed):
+                bad.append(
+                    f"mapview: the broken document's report never mentions {phrase!r}. "
+                    f"It said: {listed}"
+                )
+
+    return bad
+
+
 #: The checks `--prove-failure` knows how to invert.
 #:
 #: Each takes `invert=True` and asserts the opposite of its usual claim, so a run with the
@@ -11609,6 +11900,10 @@ INVERTIBLE = (
     # that control on every `--prove-failure` rather than only when somebody runs the file by
     # hand, which is the state it was in when a five-sheet discovery hole went unnoticed.
     check_css_ties,
+    # Inverting this one is nearly free and it guards the regression that is invisible to
+    # everything else: a canvas with no box. The control re-runs on every `--prove-failure`
+    # rather than being a measurement somebody took once.
+    check_mapview,
 )
 CHECKS = (
     # Beside the other two that read files rather than the page, and first for the same
@@ -11632,6 +11927,10 @@ CHECKS = (
     ("broken app", check_broken_app),
     ("iframe app", check_iframe_app),
     ("basemap app", check_basemap_app),
+    # After `basemap app`, which proves the map stack itself draws. This one proves a map
+    # declared in a file draws through that same stack with no code of its own, so a failure
+    # here with `basemap app` green is the document format's fault and not the map's.
+    ("mapview document", check_mapview),
     ("30DaysOfMaps folder", check_map_challenge_folder),
     # Before `day 02 lines`, deliberately: both read the files that day is about, and a
     # stale segment file should be named as stale before a browser renders it and the

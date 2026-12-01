@@ -1,0 +1,110 @@
+{
+  "format": "web-os.map/1",
+  "id": "nyc-council-districts",
+  "name": "NYC Council Districts",
+
+  "window": { "width": 900, "height": 620, "status": true },
+
+  "view": {
+    "basemap": "simple",
+    "tilt": false,
+    "camera": { "bounds": [[-74.2591, 40.4774], [-73.7002, 40.9176]] },
+    "hint": "Click a district for its member."
+  },
+
+  "state": {
+    "showVacant": { "kind": "boolean", "initial": false, "control": "Vacant seats only" },
+    "picked": { "kind": "feature", "control": false }
+  },
+
+  "sources": {
+    "districts": {
+      "type": "geojson",
+      "data": "../data/nyccouncil/v1/districts.geo.json",
+      "featureId": "district_id",
+      "require": { "property": "boundary", "equals": "water_included" },
+      "join": {
+        "from": "../data/nyccouncil/v1/districts.json",
+        "at": "districts",
+        "on": "district_id",
+        "fields": [
+          "vacant",
+          "current_member.name",
+          "current_member.term_start",
+          "current_member.term_end",
+          "most_recent_member.name"
+        ]
+      }
+    }
+  },
+
+  "layers": [
+    {
+      "id": "district-fill",
+      "type": "fill",
+      "source": "districts",
+      "beforeId": "$ctx.beforeId",
+      "filter": ["any", ["!", "$state.showVacant"], ["==", ["get", "vacant"], true]],
+      "paint": {
+        "fill-color": ["case", ["==", ["get", "vacant"], true], "#c8341a", "#3a6ea5"],
+        "fill-opacity": 0.45
+      }
+    },
+    {
+      "id": "district-line",
+      "type": "line",
+      "source": "districts",
+      "beforeId": "$ctx.beforeId",
+      "filter": ["any", ["!", "$state.showVacant"], ["==", ["get", "vacant"], true]],
+      "paint": {
+        "line-color": "#13264a",
+        "line-width": 1.1
+      }
+    },
+    {
+      "id": "district-picked",
+      "type": "line",
+      "source": "districts",
+      "beforeId": "$ctx.beforeId",
+      "filter": ["==", ["get", "district_id"],
+        { "when": "$state.picked", "true": "$state.picked.district_id", "false": -1 }],
+      "paint": {
+        "line-color": "#e8431f",
+        "line-width": 3
+      }
+    }
+  ],
+
+  "legends": [
+    {
+      "title": "Seat",
+      "rows": [
+        { "swatch": "#3a6ea5", "label": "Filled" },
+        { "swatch": "#c8341a", "label": "Vacant" }
+      ]
+    }
+  ],
+
+  "select": [
+    {
+      "layer": "district-fill",
+      "writes": "picked",
+      "title": "District {district_id}",
+      "groups": [
+        {
+          "heading": "Seat",
+          "columns": ["Field", "Value"],
+          "rows": [
+            ["District", "{district_id}"],
+            ["Status", { "when": "vacant", "true": "Vacant", "false": "Filled" }],
+            ["Member", { "when": "vacant", "true": "{most_recent_member.name} (most recent)", "false": "{current_member.name}" }],
+            ["Term", "{current_member.term_start} to {current_member.term_end}"]
+          ]
+        }
+      ],
+      "foot": "Boundary set: {boundary}"
+    }
+  ],
+
+  "credit": "NYC Council districts, Department of City Planning (mkqi-d8x3). Members from the Council API."
+}
