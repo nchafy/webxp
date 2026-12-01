@@ -490,6 +490,7 @@ and compares it against the window's own size, because nothing cheaper could tel
 | `broken app` | Each way a spec can be wrong is rejected — and a valid one is accepted. |
 | `iframe app` | A `frame` app hosts its page, and the shim raises its window. |
 | `basemap app` | The ported project fills its window **and painted** — canvas measured against the window, plus a screenshot. |
+| `mapview document` | A declarative `.map` document renders with no JavaScript of its own: the canvas measured **and painted**, the declared join reaching the panel after a real click, `select.writes` driving the highlight and the panel's close box clearing it, a state toggle re-deriving without moving the camera, the overlay surviving a basemap switch, and a broken document listing its faults rather than showing an empty frame. |
 | `30DaysOfMaps folder` | A folder app derives its contents from `desktop.programs` and launches them; the shared `iconTile` reads on both the wallpaper and a window's sheet. |
 | `day 02 lines` | The `mount`/`ready` split on a real map app: data loaded, its own layers present by id on whatever basemap is remembered, and the status bar uncovered with the drill-down panel open at three window sizes. |
 | `scaffold a new app` | `--new`, reload, it is in the menu and it opens. |

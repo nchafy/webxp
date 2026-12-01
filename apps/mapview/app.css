@@ -8,8 +8,9 @@
  */
 
 /* The legend. The swatch is a line rather than a box because the marks it stands for are
-   lines, and because a class can encode itself in width as well as colour: `mapdoc.mjs` sets
-   `border-top-width` per row, so a reader who cannot separate the hues still has a channel.
+   lines, and because a class can encode itself in width as well as colour: `view.mjs`'s
+   `buildLegends` sets `border-top-width` per row from the class, so a reader who cannot
+   separate the hues still has a channel.
    Width is set inline for that reason and must not be given a value here. */
 .app-mapview .mapdoc-legend {
   margin: .4rem 0 0;

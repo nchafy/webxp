@@ -11754,21 +11754,35 @@ def check_mapview(page, invert: bool = False) -> list[str]:
         if "failed to draw" in (after.get("status") or ""):
             bad.append(f"mapview: after the basemap switch the status says {after['status']!r}")
 
-    # The join, asserted on the rendered panel. District 1's geometry carries no name; a panel
-    # that shows one can only have got it from the declared join.
-    picked = page.evaluate(
+    # The join, asserted on the rendered panel after a REAL click. District geometry carries
+    # only `district_id` and `boundary`, so a panel that can name a member got it from the
+    # declared join.
+    #
+    # A real click, not `map.fire('click', {features: […]})`. MapLibre's delegated listener for
+    # a layer-scoped handler overwrites the `features` it is handed and re-queries from
+    # `e.point`; a plain `{x, y}` is not a `Point`, so the query degrades to the whole viewport
+    # and the handler runs on an unrelated feature. The synthesized version asserted on one
+    # district while the panel described another, and never went through hit-testing at all —
+    # which is the thing CLAUDE.md's "drive real input, read the geometry back" is about.
+    target = page.evaluate(
         "(() => { const w = window.webxp.windows.find((w) => w.programId === 'mapview');"
         " const v = w.mapview; const map = v.map;"
-        " const feature = map.queryRenderedFeatures({ layers: ['district-fill'] })[0];"
-        " if (!feature) return { ok: false, why: 'no rendered district to click' };"
-        " map.fire('click', { lngLat: { lng: 0, lat: 0 }, point: { x: 0, y: 0 },"
-        "   features: [feature], originalEvent: {} });"
-        " return { ok: true, id: feature.properties.district_id };"
-        " })()"
+        " const canvas = w.bodyEl.querySelector('.maplibregl-canvas');"
+        " const r = canvas.getBoundingClientRect();"
+        # Walk a coarse grid rather than trusting the centre: the centre of the bounding box
+        # of New York's five boroughs is water.
+        " for (let fy = 0.3; fy <= 0.75; fy += 0.05) {"
+        "   for (let fx = 0.35; fx <= 0.8; fx += 0.05) {"
+        "     const px = Math.round(r.width * fx), py = Math.round(r.height * fy);"
+        "     const hits = map.queryRenderedFeatures([px, py], { layers: ['district-fill'] });"
+        "     if (hits.length) return { ok: true, x: r.left + px, y: r.top + py,"
+        "       id: hits[0].properties.district_id }; } }"
+        " return { ok: false, why: 'no district under any sampled point' }; })()"
     )
-    if not picked.get("ok"):
-        bad.append(f"mapview: could not exercise selection — {picked.get('why')}")
+    if not target.get("ok"):
+        bad.append(f"mapview: could not find a district to click — {target.get('why')}")
     else:
+        click_at(page, target["x"], target["y"])
         time.sleep(0.3)
         panel = page.evaluate(
             "(() => { const w = window.webxp.windows.find((w) => w.programId === 'mapview');"
@@ -11801,6 +11815,48 @@ def check_mapview(page, invert: bool = False) -> list[str]:
                     f"mapview: the panel foot reads {panel.get('foot')!r} — it should name the "
                     "boundary set, which is what proves the document is drawing the render set"
                 )
+
+        # `writes` end to end. The highlight filter is the only visible effect of a selection
+        # reaching state, and `$state.picked.district_id` resolving is what drives it. Then
+        # closing the panel must clear it — the one path that proves `panel.onClose` runs.
+        wrote = page.evaluate(
+            "(() => { const w = window.webxp.windows.find((w) => w.programId === 'mapview');"
+            " const v = w.mapview;"
+            " return { picked: v.state.picked ? v.state.picked.district_id : null,"
+            "   filter: JSON.stringify(v.map.getFilter('district-picked')) }; })()"
+        )
+        if wrote.get("picked") != target["id"]:
+            bad.append(
+                f"mapview: clicked district {target['id']} but state.picked is "
+                f"{wrote.get('picked')} — select.writes did not reach the state"
+            )
+        if str(target["id"]) not in (wrote.get("filter") or ""):
+            bad.append(
+                f"mapview: the highlight filter is {wrote.get('filter')} and does not name "
+                f"district {target['id']} — $state.picked.district_id did not resolve"
+            )
+
+        closed = page.evaluate(
+            "(() => { const w = window.webxp.windows.find((w) => w.programId === 'mapview');"
+            " const v = w.mapview;"
+            " const box = w.bodyEl.querySelector('.detail-close');"
+            " if (!box) return { ok: false, why: 'the panel has no close box' };"
+            " box.click();"
+            " return { ok: true, picked: v.state.picked,"
+            "   filter: JSON.stringify(v.map.getFilter('district-picked')) }; })()"
+        )
+        if not closed.get("ok"):
+            bad.append(f"mapview: could not close the panel — {closed.get('why')}")
+        elif closed.get("picked") is not None:
+            bad.append(
+                "mapview: closing the panel left state.picked set, so the highlight outlives "
+                "the record that explains it"
+            )
+        elif str(target["id"]) in (closed.get("filter") or ""):
+            bad.append(
+                f"mapview: the highlight still names district {target['id']} after the panel "
+                "closed — panel.onClose did not re-derive"
+            )
 
     # The state toggle. The filter must change; the camera must not.
     toggled = page.evaluate(

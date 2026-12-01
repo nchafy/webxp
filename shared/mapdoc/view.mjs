@@ -25,7 +25,6 @@
  * its style loaded, fetches every tile and draws nothing.
  */
 
-import { group } from '../../src/widgets.mjs';
 import {
   validate, layerToMapLibre, applyJoin, checkRequire, interpolate, resolve, expandClass,
 } from './mapdoc.mjs';
@@ -109,7 +108,15 @@ async function loadSources(doc, base) {
     // carry the geometry the document must not draw — 97,703 points of marsh island.
     const required = checkRequire(collection, source.require, id);
     if (required) {
-      problems.push(required);
+      // `optional` has to cover every way a source can fail, not only its first fetch. The
+      // first version pushed a problem here unconditionally, so an optional source with a
+      // failing require clause still turned the whole window into a problem sheet.
+      if (source.optional) {
+        notes.push(required);
+        data[id] = { type: 'FeatureCollection', features: [] };
+      } else {
+        problems.push(required);
+      }
       continue;
     }
 
@@ -123,8 +130,23 @@ async function loadSources(doc, base) {
           const shown = joined.missed.slice(0, 5).join(', ');
           notes.push(`${id}: ${joined.missed.length} feature(s) did not join (${shown})`);
         }
+        // Duplicate and keyless side rows. Surfaced rather than resolved by iteration order:
+        // which of two rows wins is not a question a renderer should answer silently.
+        for (const problem of joined.problems) notes.push(problem);
+        // A join that matched nothing is a blank map, and a blank map must not report success.
+        if (!features.length && collection.features.length) {
+          const why = `source "${id}": the join matched none of ${collection.features.length} features`;
+          if (source.optional) notes.push(why);
+          else problems.push(why);
+          continue;
+        }
       } catch (error) {
-        problems.push(`source "${id}" join: ${error.message}`);
+        if (source.optional) {
+          notes.push(`source "${id}" join: ${error.message}`);
+          data[id] = { type: 'FeatureCollection', features: [] };
+        } else {
+          problems.push(`source "${id}" join: ${error.message}`);
+        }
         continue;
       }
     }
@@ -222,10 +244,15 @@ export async function prepareMapView(path) {
   const { data, problems, notes } = await loadSources(doc, path);
   if (problems.length) return dead(`${doc.name}: data could not be used`, problems);
 
-  const [{ buildMapChrome }, { BASEMAPS, createBaseMap }, { Panel }] = await Promise.all([
+  // All dynamic, including `widgets.mjs`. A shared module meant for `mount` imports nothing at
+  // module scope, which is what makes it safe for an app to import eagerly by mistake — and
+  // what keeps `shared/mapdoc/` liftable, since a static `../../src/` import would tie it to
+  // this repo's window manager.
+  const [{ buildMapChrome }, { BASEMAPS, createBaseMap }, { Panel }, { group }] = await Promise.all([
     import('../map/chrome.mjs'),
     import('../map/basemap.mjs'),
     import('../map/panel.mjs'),
+    import('../../src/widgets.mjs'),
   ]);
 
   const chrome = buildMapChrome({

@@ -21,6 +21,33 @@
 //: somewhere rather than to an empty window asking for an argument.
 const DEFAULT_DOCUMENT = 'documents/nyc-council-districts.map';
 
+//: Where `shared/fs/mount.json` mounts this repository. Read from the index's own `root`, so
+//: the two cannot drift.
+const MOUNT_ROOT = '/usr/src/webxp';
+
+/**
+ * Turn a launch argument into something `fetch` can read.
+ *
+ * `args.path` is a **VFS** path by convention — `FILE_PROGRAMS` only names programs that read
+ * `args.path` as a file, and the terminal and Explorer hand over filesystem paths. The
+ * generator reads over HTTP, because a map's data is tens of thousands of coordinates and the
+ * mount index refuses anything over its text ceiling, so the geometry is not in the VFS as
+ * text at all.
+ *
+ * The repository is mounted at one known point, so one prefix swap reconciles them. Without
+ * this the `.map` association resolved to this app and then handed a `/usr/src/webxp/…` path
+ * straight to `fetch`, which answered 404.
+ */
+function httpPathFor(vfsPath) {
+  const path = String(vfsPath);
+  if (path.startsWith(`${MOUNT_ROOT}/`)) {
+    return new URL(path.slice(MOUNT_ROOT.length + 1), document.baseURI).href;
+  }
+  // Not under the mount: treat it as already fetchable, and let the generator report a 404
+  // naming the path if it is not.
+  return path;
+}
+
 export default {
   id: 'mapview',
   name: 'Map viewer',
@@ -33,7 +60,9 @@ export default {
 
   async mount({ win, args }) {
     const { prepareMapView } = await import('../../shared/mapdoc/view.mjs');
-    const path = args?.path || new URL(DEFAULT_DOCUMENT, import.meta.url).href;
+    const path = args?.path
+      ? httpPathFor(args.path)
+      : new URL(DEFAULT_DOCUMENT, import.meta.url).href;
 
     // Loaded and built here, created in `ready`. MapLibre measures its container when it is
     // created, and during `mount` the nodes have no box — what `mount` returns is what gets

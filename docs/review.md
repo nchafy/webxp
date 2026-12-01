@@ -7,7 +7,9 @@ fixed is under "Not addressed" at the end.
 Findings 1–5 are from a self-review. Findings 6–12 are from a second agent that reviewed the
 window manager without the author's conclusions, driving the live page rather than reading the
 diff. Findings 13–15 came out of porting a real project onto the app contract — 13 from
-looking at a screenshot after the suite had already reported the app green.
+looking at a screenshot after the suite had already reported the app green. Findings 16–32 are
+from a third such review, of the map document format, and include the author re-committing the
+exact defect this file names below as "a check that cannot fail".
 It found more, and worse, than the self-review did — including a case where the fix for
 finding 1 had re-introduced the same defect one call later. That is the argument for the
 second reader, and it is recorded here rather than left implied.
@@ -282,6 +284,150 @@ worth keeping — but a blip is no longer permanent.
 reproduced. The fix addresses the amplification, which is the part that turned one blip into a
 dead app, not the blip itself.
 
+## 16–32. The map document format, reviewed by a second agent
+
+From a second agent given `shared/mapdoc/`, `apps/mapview/` and the acceptance criteria, and
+not the author's conclusions. It returned 17 confirmed defects. Every one below was re-verified
+by reading the code or running `node` before it was acted on.
+
+The headline is that **the author's own `--prove-failure` could not fail** — the defect the
+section below this one already names, committed again by the person who had read it.
+
+### 16. `--prove-failure` inverted the result, not the code — fixed
+
+**Where** `shared/mapdoc/check.mjs` and `check_documents.mjs`, both `if (invert) ok = !ok;`.
+
+**Scenario** Inverting the *result* of an assertion makes the inverted run succeed exactly when
+the normal run succeeds, so it cannot tell a real check from `check('x', () => true)`. Shown by
+planting one vacuous check: the suite printed `all 41 checks failed, as they must. The harness
+can fail.` It could not. Worse, the error path promised to name the checks that passed when
+inverted and then ran `for (const line of failures) void line;` — printing the heading and
+discarding every name under it. `check_documents.mjs`'s header claimed the flag "breaks each
+document in memory, one way per run"; no such mutation existed.
+
+**Fix** The flag is gone. `check(name, must, mustNot)` takes two functions and both run every
+time: `must` has to hold, and `mustNot` — the same code path with one thing broken — has to not
+hold, so a vacuous `must` is caught because its control holds too. `--self-test` plants a
+vacuous check and an uncontrolled one and requires the harness to name both. Confirmed by
+reverting one real fix and watching the suite name it: `require fails on an empty feature list
+rather than passing vacuously — the assertion did not hold`.
+
+### 17. The suite was red, and only subsets had been run — fixed
+
+`shared/fs/mount.json` was not regenerated, so `check_mount_index` failed and nothing under
+`apps/mapview/` or `shared/mapdoc/` existed in the mounted filesystem — which also meant the
+new `.map` association could never be reached from Explorer or the terminal. Regenerated: 157
+files. The lesson is the process one: `--only` subsets never surfaced it.
+
+### 18. `applyJoin` mis-joined three ways and reported clean — fixed
+
+**Scenario** One call: a duplicate side key silently took the **last** row; a side row missing
+the join key became an `undefined`-keyed entry that any feature missing *its* key joined onto;
+and `missed` came back empty, so the view reported a clean join. The docstring's "Reported,
+never silently dropped" was false in both directions. Duplicate and keyless rows are now
+collected into a `problems` array the view surfaces, and a keyless feature misses.
+
+### 19. A dotted `join.on` emptied the map — fixed
+
+`row[join.on]` was a direct index while the *fields* were read with `dotted`. `"on": "a.b"`
+validated, yielded `undefined` for every row, so every feature missed and `features` became
+`[]` — a blank map whose only signal was a status line. Both sides now use `dotted`.
+
+### 20. `checkRequire` passed on an empty feature list — fixed
+
+**Scenario** Truncate `districts.geo.json` to `{"features":[]}`. The loop never ran, nothing was
+wrong, and the clause was reported satisfied: zero districts, no problem sheet. That defeats the
+point of the clause, which exists because the backend can hand back the land boundary under the
+expected filename. An empty collection now fails, and the view rejects an empty required source.
+
+### 21. `dotted` read the prototype chain — fixed
+
+`if (path in obj)` walks the prototype, so a panel row reading `{constructor}` rendered
+`function Object() { … }` instead of the em dash for absent data, and `$state.toString` resolved
+to a function. Feature properties are untrusted data. Now `hasOwnProperty.call`.
+
+### 22. Unknown keys were rejected only at the top level — fixed
+
+**Scenario** `"view": {"center": …, "zoom": 11}` — how `createBaseMap`'s own options are
+spelled — validated and was discarded, because the generator reads `view.camera.center`. The map
+opened at `[0, 20]` zoom 2, in the mid-Atlantic. A layer's `minzoom` validated and was dropped
+by a built object with a fixed five keys, so a layer declared for z≥12 drew at every zoom. Every
+nesting level now has an allowed-key set, and the zoom bounds are carried through.
+
+### 23. A class on a layer type it cannot drive was discarded — fixed
+
+`line`/`fill`/`circle` were mapped; a `symbol` or `fill-extrusion` layer naming a class rendered
+in MapLibre's defaults while a legend derived from the same class showed the colours. One
+declaration, two outputs, disagreeing — the defect `expandClass` exists to prevent. Now a throw.
+
+### 24. A zero-break class emitted a step MapLibre rejects, plus a legend reading "under null" — fixed
+
+`["step", input, default]` is three arguments; the vendored MapLibre answers "Expected at least 4
+arguments", so the layer threw out of `addLayer` into the overlay's error line. `expandClass`
+now requires at least one ascending break, and `validate` expands every declared class so a
+malformed one is a document error rather than a throw during draw.
+
+### 25. A `{when}` with a missing branch wrote `undefined` into the style — fixed
+
+The `undefined` reached `addLayer` as a filter or `setPaintProperty` as a value: a silently wrong
+style rather than an error. Both branches are now required, and `layerToMapLibre` throws if a
+filter or paint value still resolves to `undefined`.
+
+### 26. A `when` gate could not read `$ctx`, and a bare key was permanently true — fixed
+
+`{"when": "$ctx.basemap"}` looked the key up in *state*, found nothing, and took the false branch
+forever — so painting differently over imagery, which `basemap.mjs` documents as `ctx.basemap`'s
+purpose, worked in an expression and was dead in a gate. A bare `{"when": "showVacant"}` resolved
+to the **string** `"showVacant"`, which is truthy, so that gate was always open. Gates now
+resolve `$ctx.` and reject a bare field name; a bare key stays correct in a select *row*, where
+the scope is the clicked feature.
+
+### 27. Keys accepted and never read — fixed by rejecting them
+
+`hooks`, `styles` and `window` were all allowed and none was read. A document could name a hooks
+module and silently get nothing; `{"width": 1400}` validated and was discarded, hidden only
+because the shipped document's numbers matched the app spec's. All three are now rejected with
+the reason: the app spec owns the window and the stylesheets, `XPWindow` has `moveTo` and no
+resize, and the five hooks are specified in web-os and unimplemented here.
+
+### 28. `optional` covered only the first fetch — fixed
+
+An `optional: true` source whose join side was absent, or whose features failed `require`, still
+replaced the whole window with a problem sheet — the case the docstring said must not happen.
+`optional` now covers the fetch, the require clause, the join, and an empty join result.
+
+### 29. The shipped document kept a highlight on a district its own filter excluded — fixed
+
+**Scenario** Click a filled district, then press "Vacant seats only". The fill and boundary
+vanish and the red 3 px highlight stays drawn, with the panel still describing it. The highlight
+layer carried no `showVacant` clause; it now carries the same gate as the layers it highlights.
+
+### 30. A shared module imported `src/` at module scope — fixed
+
+`view.mjs` statically imported `../../src/widgets.mjs` — the only static import in any `shared/`
+module and the only `shared/ → src/` dependency. `docs/apps.md`: a shared module meant for
+`mount` "should import nothing at module scope itself. That is the property that makes it safe
+for an app to import it eagerly by mistake." It also tied `shared/mapdoc/` to this repo's window
+manager, contradicting its own header's claim to be liftable. Now dynamic. The missing
+`shared/mapdoc/README.md` was the other half of that section, and now exists.
+
+### 31. `check_mapview` synthesized a click that never hit-tested — fixed
+
+**Scenario** `map.fire('click', {point: {x: 0, y: 0}, features: [feature]})`. MapLibre's
+delegated listener for a layer-scoped handler **overwrites** the `features` it is handed and
+re-queries from `e.point`; a plain `{x, y}` is not a `Point`, so the query degrades to the whole
+viewport. The handler ran on an unrelated district while the check reported the one it had
+chosen, and nothing went through hit-testing — against this repo's own rule to drive real input
+and read the geometry back. The check now walks a grid of canvas points, finds one over a
+district, and clicks it with `click_at`. It also asserts `select.writes` end to end and that the
+panel's close box clears the highlight.
+
+### 32. `check_documents.mjs` crashed instead of reporting — fixed
+
+It recorded an empty join as a failure and then indexed `joined.features[0]` unconditionally,
+exiting on a `TypeError` rather than its own `FAIL:` list. An error path that does not name what
+failed is a defect. Guarded; the document suite grew from 35 assertions to 76.
+
 ## Two harness bugs found by running it
 
 Neither was a product defect, and both are worth recording because they are the shape of
@@ -532,6 +678,40 @@ against its app folder.
 branch. The rule is recorded here so it outlives the branch.
 
 ## Not addressed
+
+From the map document review (16–32):
+
+- **The format cannot express `apps/day-02-lines/`, and the five hooks are unbuilt.** Four
+  things it needs are absent whatever the hooks do: `setSource(…).setData(…)` on selection, a
+  `fitBounds` on selection, and interactive panel rows — `select.groups.rows` are interpolated
+  strings, while that app builds per-pass `button`s. A `background` layer *was* rejected and now
+  validates, which was one of the four. Until the hooks exist and that map is ported, the claim
+  that the format can hold it is a claim; `shared/mapdoc/README.md` says so in those words.
+- **`reDerive` is a no-op if `createBaseMap` returns `null`.** It is initialised to a no-op and
+  only reassigned inside `start`, after the early return. With no WebGL2 the controls and
+  legends are already in the DOM and still live, so a toggle flips `aria-pressed` and does
+  nothing else. Cosmetic — there is no map to re-derive — but the control lies, and a control
+  that lies is the shape of defect this file is mostly about. Left because the fix wants the
+  controls built inside `start`, which is a restructure, not a patch.
+- **A selection on a document with no join can still throw out of `setFilter`.** A feature whose
+  `featureId` property is absent makes `Boolean(properties)` true while
+  `$state.picked.district_id` is `undefined`, so `reDerive` hands MapLibre a filter comparing
+  against `undefined`, mid-dispatch, with the panel already open. Unreachable for the shipped
+  document, because the join drops such features. Reachable for a future document without one.
+- **Link cells are specified nowhere and asserted against.** `interpolate` returns a non-string
+  unchanged, so a `{"text": "{id}", "href": …}` cell reaches `fillCell` with its template
+  unexpanded and renders the literal `{id}`. Meanwhile `check_mapview` treats **any** anchor in
+  the panel as a defect — correct today, since a group without `columns` is the only way one
+  appears, but it means the one cell form `fillCell` supports is asserted not to occur.
+- **The `.map` association is still nearly dead data.** `programsFor` has no caller in `apps/`
+  or `src/` — Explorer hardcodes `desktop.launch('notepad', …)`. The VFS-to-HTTP path mismatch
+  that made it *wrong* is fixed (`httpPathFor` in `apps/mapview/app.mjs`), so it will work when
+  a caller arrives, but nothing exercises it from the interface today.
+- **`classes` has never run end to end.** `expandClass` is checked against fixtures and no
+  shipped document uses a class, so the class → paint → legend path — the thing the
+  write-breaks-once rule is about — is unproven in a browser.
+
+From the window manager review (1–15):
 
 - **The Start button fails SC 1.4.3 at 2.16:1.** Deliberate, excluded from the sweep, and
   recorded with its number in `windows.md`. It is the most recognisable element of the theme

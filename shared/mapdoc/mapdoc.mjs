@@ -17,13 +17,42 @@ export const FORMAT = 'web-os.map/1';
 //: `src/apps.mjs`'s app-spec rule: a typo that is silently dropped is a feature that
 //: silently does not work.
 const DOC_KEYS = new Set([
-  'format', 'id', 'name', 'window', 'styles', 'view', 'state',
-  'sources', 'classes', 'layers', 'legends', 'select', 'hooks', 'credit',
+  'format', 'id', 'name', 'view', 'state',
+  'sources', 'classes', 'layers', 'legends', 'select', 'credit',
 ]);
 
 const STATE_KINDS = new Set(['boolean', 'number', 'enum', 'point', 'feature']);
 
-const WINDOW_KEYS = new Set(['width', 'height', 'status']);
+//: Unknown keys are rejected at every level, not only the top. The first version checked the
+//: document and `window` and nothing else, so `view: {center, zoom}` — which is how
+//: `createBaseMap`'s own options are spelled — validated and was discarded, opening every such
+//: map in the mid-Atlantic at zoom 2. A typo that is silently dropped is a feature that
+//: silently does not work, which is the rule `DOC_KEYS` was added for in the first place.
+const NESTED_KEYS = {
+  view: new Set(['basemap', 'tilt', 'camera', 'hint']),
+  'view.camera': new Set(['center', 'zoom', 'bounds']),
+  state: new Set(['kind', 'initial', 'control']),
+  sources: new Set(['type', 'data', 'featureId', 'require', 'join', 'optional']),
+  'sources.require': new Set(['property', 'equals']),
+  'sources.join': new Set(['from', 'at', 'on', 'fields', 'side']),
+  layers: new Set([
+    'id', 'type', 'source', 'beforeId', 'class', 'paint', 'layout', 'filter',
+    'minzoom', 'maxzoom',
+  ]),
+  legends: new Set(['title', 'rows', 'class', 'when']),
+  select: new Set(['layer', 'writes', 'title', 'groups', 'foot', 'when']),
+  'select.groups': new Set(['heading', 'columns', 'rows']),
+  classes: new Set(['property', 'breaks', 'colours', 'widths', 'labels']),
+};
+
+/** Report any key of `obj` that `NESTED_KEYS[at]` does not allow. */
+function unknownKeys(obj, at, where, fail) {
+  const allowed = NESTED_KEYS[at];
+  if (!allowed || !obj || typeof obj !== 'object') return;
+  for (const key of Object.keys(obj)) {
+    if (!allowed.has(key)) fail(`${where}: unknown key "${key}"`);
+  }
+}
 
 //: The three presets `shared/map/basemap.mjs` exports. A document naming anything else is
 //: rejected at load rather than falling back, because a silent fallback to `simple` looks
@@ -55,35 +84,66 @@ export function validate(doc) {
     if (!DOC_KEYS.has(key)) fail(`unknown key "${key}"`);
   }
 
-  // `singleton` is the one key a reader is most likely to reach for, and it cannot work: in
-  // webxp `singleton` is a program key checked against the window's `programId`, and one
-  // generic handler is one program. A singleton handler would refuse the second document.
-  if (doc.window && 'singleton' in doc.window) {
-    fail('window.singleton is not supported: the handler is one program for every document');
+  // A document cannot size its own window, so saying so is better than accepting the key and
+  // discarding it. An app spec is static and read once at startup to build the Start menu;
+  // `XPWindow` has `moveTo` and no resize, so there is nothing to apply a document's numbers
+  // to. `singleton` is the same story for a different reason: it is a program key checked
+  // against a window's `programId`, and one generic handler is one program — a singleton
+  // handler would focus the open map and discard the new document's path.
+  if (doc.window !== undefined) {
+    fail(
+      'window is not supported in a document: the handler\'s app spec owns the window size, '
+      + 'and singleton cannot work for one handler serving every document',
+    );
   }
-  if (doc.window) {
-    for (const key of Object.keys(doc.window)) {
-      if (!WINDOW_KEYS.has(key)) fail(`unknown window key "${key}"`);
-    }
+  // Likewise `styles`: the app loader links an app's stylesheets from its spec, and adding a
+  // second loader here would be a second mechanism for one job.
+  if (doc.styles !== undefined) {
+    fail('styles is not supported in a document: the handler\'s app spec owns its stylesheets');
   }
 
+  // Declared and never read. Rejected rather than accepted-and-ignored, which is what the
+  // first version did: a document could name a hooks module and silently get nothing.
+  if (doc.hooks !== undefined) {
+    fail('hooks are specified but not implemented by this generator; remove the key');
+  }
+
+  unknownKeys(doc.view, 'view', 'view', fail);
+  unknownKeys(doc.view?.camera, 'view.camera', 'view.camera', fail);
   if (doc.view?.basemap !== undefined && !BASEMAP_NAMES.has(doc.view.basemap)) {
     fail(`view.basemap must be one of ${[...BASEMAP_NAMES].join(', ')}`);
   }
+  if (doc.styles !== undefined && !Array.isArray(doc.styles)) fail('styles must be an array');
 
   const stateKeys = new Set(Object.keys(doc.state || {}));
   for (const [key, decl] of Object.entries(doc.state || {})) {
-    if (!decl || typeof decl !== 'object') fail(`state.${key} must be an object`);
-    else if (!STATE_KINDS.has(decl.kind)) {
+    if (!decl || typeof decl !== 'object') {
+      fail(`state.${key} must be an object`);
+      continue;
+    }
+    unknownKeys(decl, 'state', `state.${key}`, fail);
+    if (!STATE_KINDS.has(decl.kind)) {
       fail(`state.${key}.kind must be one of ${[...STATE_KINDS].join(', ')}`);
+    }
+    // Only a boolean gets a control, because a control is a toggle and a toggle negates. A
+    // `number` key with a label validated, and one click replaced 0.5 with `false`, which
+    // then reached `setPaintProperty` and produced a map error.
+    if (typeof decl.control === 'string' && decl.kind !== 'boolean') {
+      fail(`state.${key}: only a boolean may declare a control, this is a ${decl.kind}`);
     }
   }
 
   const sourceIds = new Set(Object.keys(doc.sources || {}));
   if (!sourceIds.size) fail('a document must declare at least one source');
   for (const [id, src] of Object.entries(doc.sources || {})) {
+    unknownKeys(src, 'sources', `source "${id}"`, fail);
+    unknownKeys(src?.require, 'sources.require', `source "${id}".require`, fail);
+    unknownKeys(src?.join, 'sources.join', `source "${id}".join`, fail);
     if (src?.type !== 'geojson') fail(`source "${id}": only type "geojson" is implemented`);
     if (typeof src?.data !== 'string') fail(`source "${id}": data must be a path`);
+    if (src?.require && typeof src.require.property !== 'string') {
+      fail(`source "${id}": require.property must be a field name`);
+    }
     if (src?.join && typeof src.join.from !== 'string') {
       fail(`source "${id}": join.from must be a path`);
     }
@@ -99,23 +159,44 @@ export function validate(doc) {
   const layerIds = new Set();
   for (const [i, layer] of (doc.layers || []).entries()) {
     const at = layer?.id ? `layer "${layer.id}"` : `layers[${i}]`;
+    unknownKeys(layer, 'layers', at, fail);
     if (typeof layer?.id !== 'string' || !layer.id) fail(`${at}: id must be a non-empty string`);
     else if (layerIds.has(layer.id)) fail(`${at}: duplicate layer id`);
     else layerIds.add(layer.id);
     if (typeof layer?.type !== 'string') fail(`${at}: type must be a string`);
-    if (!sourceIds.has(layer?.source)) fail(`${at}: source "${layer?.source}" is not declared`);
+    // `background` paints the whole viewport and takes no source; MapLibre rejects one on it.
+    // Without this exemption a dimming layer — which the one complex map in this repo uses —
+    // could not be declared at all.
+    if (layer?.type !== 'background' && !sourceIds.has(layer?.source)) {
+      fail(`${at}: source "${layer?.source}" is not declared`);
+    }
+    if (layer?.type === 'background' && layer.source !== undefined) {
+      fail(`${at}: a background layer takes no source`);
+    }
     if (layer?.class !== undefined && !(doc.classes || {})[layer.class]) {
       fail(`${at}: class "${layer.class}" is not declared`);
     }
   }
 
+  for (const [name, spec] of Object.entries(doc.classes || {})) {
+    unknownKeys(spec, 'classes', `class "${name}"`, fail);
+    // Expanded here so a malformed class is a document error rather than a throw during draw.
+    try {
+      expandClass(spec);
+    } catch (error) {
+      fail(`class "${name}": ${error.message}`);
+    }
+  }
+
   for (const [i, sel] of (doc.select || []).entries()) {
     const at = `select[${i}]`;
+    unknownKeys(sel, 'select', at, fail);
     if (!layerIds.has(sel?.layer)) fail(`${at}: layer "${sel?.layer}" is not declared`);
     if (sel?.writes !== undefined && !stateKeys.has(sel.writes)) {
       fail(`${at}: writes "${sel.writes}" is not a declared state key`);
     }
     for (const [g, grp] of (sel?.groups || []).entries()) {
+      unknownKeys(grp, 'select.groups', `${at}.groups[${g}]`, fail);
       // Not cosmetic. `src/widgets.mjs`'s `group` only renders a table when `columns` is an
       // array; without it every row reaches `fillCell`, which reads an array cell as
       // [text, href] and renders the label as a link to the value.
@@ -126,6 +207,7 @@ export function validate(doc) {
   }
 
   for (const [i, legend] of (doc.legends || []).entries()) {
+    unknownKeys(legend, 'legends', `legends[${i}]`, fail);
     const legendClass = legend?.class;
     if (legendClass !== undefined && !(doc.classes || {})[legendClass]) {
       fail(`legends[${i}]: class "${legendClass}" is not declared`);
@@ -134,6 +216,26 @@ export function validate(doc) {
       fail(`legends[${i}]: needs rows, or a class to derive them from`);
     }
   }
+
+  // A gate reads view state or the render context. A bare field name is legitimate in a select
+  // *row*, where the scope is the clicked feature, and meaningless in a gate — where it
+  // resolved to the string of its own name, which is truthy, so the gate was permanently open.
+  const gate = (value, where) => {
+    if (value === undefined) return;
+    if (typeof value !== 'string') {
+      fail(`${where}: a gate must be a "$state.x" or "$ctx.y" reference`);
+      return;
+    }
+    if (value.startsWith('$ctx.')) return;
+    const key = value.replace(/^\$state\./, '').split('.')[0];
+    if (!value.startsWith('$state.')) {
+      fail(`${where}: write "$state.${value}", not a bare field name — a gate reads view state`);
+    } else if (!stateKeys.has(key)) {
+      fail(`${where}: $state.${key} is not a declared state key`);
+    }
+  };
+  for (const [i, legend] of (doc.legends || []).entries()) gate(legend?.when, `legends[${i}].when`);
+  for (const [i, sel] of (doc.select || []).entries()) gate(sel?.when, `select[${i}].when`);
 
   // Every `$state.x` reference must name a declared key, wherever it appears. A typo here is
   // the failure this check exists for: it resolves to undefined and the layer silently
@@ -191,6 +293,20 @@ function collectStateRefs(doc) {
  */
 export function expandClass(spec) {
   const { property, breaks, colours, widths, labels = 'plain' } = spec;
+  // At least one break. `["step", input, default]` is three arguments and the vendored
+  // MapLibre rejects it with "Expected at least 4 arguments", so a zero-break class threw out
+  // of `addLayer` into the overlay's error line — and its legend read "under null".
+  if (!Array.isArray(breaks) || !breaks.length) {
+    throw new Error(`class on "${property}": needs at least one break`);
+  }
+  for (const [i, edge] of breaks.entries()) {
+    if (typeof edge !== 'number' || Number.isNaN(edge)) {
+      throw new Error(`class on "${property}": break ${i} is not a number`);
+    }
+    if (i && edge <= breaks[i - 1]) {
+      throw new Error(`class on "${property}": breaks must ascend, ${edge} follows ${breaks[i - 1]}`);
+    }
+  }
   if (colours.length !== breaks.length + 1) {
     throw new Error(
       `class on "${property}": ${breaks.length} breaks need ${breaks.length + 1} colours, got ${colours.length}`,
@@ -247,8 +363,19 @@ export function resolve(node, scope) {
   if (Array.isArray(node)) return node.map((item) => resolve(item, scope));
   if (node && typeof node === 'object') {
     if (typeof node.when === 'string') {
-      const key = node.when.startsWith('$state.') ? node.when.slice('$state.'.length) : node.when;
-      const truthy = Boolean(dotted(scope.state, key));
+      // Both branches must exist. A `when` with only `true` resolved to undefined on the
+      // other setting, and that undefined was then handed to `addLayer` as a filter or to
+      // `setPaintProperty` as a value — a silently wrong style rather than an error.
+      if (!own(node, 'true') || !own(node, 'false')) {
+        throw new Error(`when "${node.when}": needs both a true and a false branch`);
+      }
+      // `$ctx.` reads the render context, not state. Without this the key was looked up in
+      // state under its literal name, resolved to undefined, and the gate was permanently
+      // stuck on its false branch — which is how "paint differently over imagery" silently
+      // stopped working.
+      const truthy = node.when.startsWith('$ctx.')
+        ? Boolean(dotted(scope.ctx, node.when.slice('$ctx.'.length)))
+        : Boolean(dotted(scope.state, node.when.replace(/^\$state\./, '')));
       return resolve(truthy ? node.true : node.false, scope);
     }
     const out = {};
@@ -264,22 +391,35 @@ export function resolve(node, scope) {
  * `class` is expanded first, so a layer may name a class and still override one of its paint
  * keys — the class supplies the default, the layer wins.
  */
+//: Which paint keys a class drives, per layer type. A type absent here cannot carry a class:
+//: the first version silently dropped the class for `symbol` and `fill-extrusion`, so the
+//: layer drew in MapLibre's defaults while a legend derived from the same class showed the
+//: colours — one declaration with two outputs disagreeing, which is the defect `expandClass`
+//: exists to prevent.
+const CLASS_PAINT = {
+  line: { colour: 'line-color', width: 'line-width' },
+  fill: { colour: 'fill-color' },
+  circle: { colour: 'circle-color' },
+};
+
 export function layerToMapLibre(layer, { classes = {}, state, ctx }) {
-  const { id, type, source, beforeId, class: className, paint = {}, layout = {}, filter } = layer;
+  const {
+    id, type, source, beforeId, class: className,
+    paint = {}, layout = {}, filter, minzoom, maxzoom,
+  } = layer;
   let basePaint = paint;
-  let baseLayout = layout;
 
   if (className) {
-    const expanded = expandClass(classes[className]);
-    const fromClass = {};
-    if (type === 'line') {
-      fromClass['line-color'] = expanded.colour;
-      if (expanded.width) fromClass['line-width'] = expanded.width;
-    } else if (type === 'fill') {
-      fromClass['fill-color'] = expanded.colour;
-    } else if (type === 'circle') {
-      fromClass['circle-color'] = expanded.colour;
+    const mapping = CLASS_PAINT[type];
+    if (!mapping) {
+      throw new Error(
+        `layer "${id}": a class cannot drive a "${type}" layer `
+        + `(classes drive ${Object.keys(CLASS_PAINT).join(', ')})`,
+      );
     }
+    const expanded = expandClass(classes[className]);
+    const fromClass = { [mapping.colour]: expanded.colour };
+    if (mapping.width && expanded.width) fromClass[mapping.width] = expanded.width;
     basePaint = { ...fromClass, ...paint };
   }
 
@@ -288,10 +428,28 @@ export function layerToMapLibre(layer, { classes = {}, state, ctx }) {
     type,
     source,
     paint: resolve(basePaint, { state, ctx }),
-    layout: resolve(baseLayout, { state, ctx }),
+    layout: resolve(layout, { state, ctx }),
   };
-  if (filter !== undefined) out.filter = resolve(filter, { state, ctx });
-  return { layer: out, beforeId: beforeId === undefined ? undefined : resolve(beforeId, { state, ctx }) };
+  // Carried rather than dropped. A layer declaring `minzoom: 12` validated and then drew at
+  // every zoom, because the built object was a fixed five keys.
+  if (minzoom !== undefined) out.minzoom = minzoom;
+  if (maxzoom !== undefined) out.maxzoom = maxzoom;
+  // `background` has no source, and MapLibre rejects one on it.
+  if (type === 'background') delete out.source;
+  if (filter !== undefined) {
+    const resolved = resolve(filter, { state, ctx });
+    // Resolving to undefined means a `when` lost a branch. Emitting the key with undefined
+    // hands MapLibre a filterless layer that looks filtered.
+    if (resolved === undefined) throw new Error(`layer "${id}": filter resolved to undefined`);
+    out.filter = resolved;
+  }
+  for (const [key, value] of Object.entries(out.paint)) {
+    if (value === undefined) throw new Error(`layer "${id}": paint "${key}" resolved to undefined`);
+  }
+  return {
+    layer: out,
+    beforeId: beforeId === undefined ? undefined : resolve(beforeId, { state, ctx }),
+  };
 }
 
 
@@ -309,14 +467,19 @@ export function layerToMapLibre(layer, { classes = {}, state, ctx }) {
  */
 export function dotted(obj, path) {
   if (!obj || typeof obj !== 'object') return undefined;
-  if (path in obj) return obj[path];
+  // `hasOwnProperty`, not `in`: `in` walks the prototype chain, so `{constructor}` in a panel
+  // row returned `function Object() { … }` instead of the em dash for absent data, and
+  // `$state.toString` resolved to a function. Feature properties are untrusted data.
+  if (own(obj, path)) return obj[path];
   let cursor = obj;
   for (const part of path.split('.')) {
-    if (!cursor || typeof cursor !== 'object') return undefined;
+    if (!cursor || typeof cursor !== 'object' || !own(cursor, part)) return undefined;
     cursor = cursor[part];
   }
   return cursor;
 }
+
+const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 
 /**
  * Copy fields from a side document onto each feature's properties.
@@ -331,18 +494,43 @@ export function dotted(obj, path) {
  */
 export function applyJoin(collection, source) {
   const { featureId, join } = source;
-  if (!join) return { features: collection.features, missed: [] };
+  if (!join) return { features: collection.features, missed: [], problems: [] };
 
   const side = join.at ? dotted(join.side, join.at) : join.side;
   if (!Array.isArray(side)) {
     throw new Error(`join: ${join.from}${join.at ? ` at "${join.at}"` : ''} is not an array`);
   }
-  const index = new Map(side.map((row) => [row[join.on], row]));
+
+  // Three things the first version got silently wrong, all of which produced a map that
+  // looked fine. Keys are read with `dotted` like the fields are — reading the key with a
+  // direct index meant a dotted `on` resolved to undefined for every row and the whole map
+  // came back empty. A row with no key is dropped and reported, rather than becoming an
+  // `undefined`-keyed entry that any feature with no key then joined onto. And a duplicate
+  // key is reported rather than letting the last row win, because "which of the two" is not
+  // a question a renderer should answer by iteration order.
+  const problems = [];
+  const index = new Map();
+  for (const [i, row] of side.entries()) {
+    const key = dotted(row, join.on);
+    if (key === undefined || key === null) {
+      problems.push(`join ${join.from}: row ${i} has no "${join.on}"`);
+      continue;
+    }
+    if (index.has(key)) {
+      problems.push(`join ${join.from}: "${join.on}" ${JSON.stringify(key)} appears more than once`);
+      continue;
+    }
+    index.set(key, row);
+  }
 
   const features = [];
   const missed = [];
   for (const feature of collection.features) {
-    const key = feature.properties?.[featureId];
+    const key = dotted(feature.properties || {}, featureId);
+    if (key === undefined || key === null) {
+      missed.push(null);
+      continue;
+    }
     const row = index.get(key);
     if (row === undefined) {
       missed.push(key);
@@ -352,7 +540,7 @@ export function applyJoin(collection, source) {
     for (const field of join.fields || []) properties[field] = dotted(row, field);
     features.push({ ...feature, properties });
   }
-  return { features, missed };
+  return { features, missed, problems };
 }
 
 /**
@@ -368,9 +556,16 @@ export function applyJoin(collection, source) {
 export function checkRequire(collection, require, sourceId) {
   if (!require) return null;
   const { property, equals } = require;
+  // An empty collection must fail, not pass. The first version looped and found nothing wrong,
+  // so a truncated or empty data file satisfied the clause, drew nothing, and reported the
+  // require as met — which defeats the whole point of having one.
+  if (!collection.features.length) {
+    return `source "${sourceId}": no features, so require ${property} == `
+      + `${JSON.stringify(equals)} cannot be satisfied`;
+  }
   const wrong = new Set();
   for (const feature of collection.features) {
-    const value = feature.properties?.[property];
+    const value = dotted(feature.properties || {}, property);
     if (value !== equals) wrong.add(String(value));
   }
   if (!wrong.size) return null;

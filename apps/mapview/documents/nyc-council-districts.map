@@ -3,8 +3,6 @@
   "id": "nyc-council-districts",
   "name": "NYC Council Districts",
 
-  "window": { "width": 900, "height": 620, "status": true },
-
   "view": {
     "basemap": "simple",
     "tilt": false,
@@ -66,8 +64,10 @@
       "type": "line",
       "source": "districts",
       "beforeId": "$ctx.beforeId",
-      "filter": ["==", ["get", "district_id"],
-        { "when": "$state.picked", "true": "$state.picked.district_id", "false": -1 }],
+      "filter": ["all",
+        ["any", ["!", "$state.showVacant"], ["==", ["get", "vacant"], true]],
+        ["==", ["get", "district_id"],
+          { "when": "$state.picked", "true": "$state.picked.district_id", "false": -1 }]],
       "paint": {
         "line-color": "#e8431f",
         "line-width": 3
